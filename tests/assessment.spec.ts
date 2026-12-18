@@ -37,9 +37,10 @@ function setup(strength: 'explicit' | 'inferred' = 'inferred', bodies = Array.fr
   sources.register(githubKind)
   let engine!: Engine
   const host: AssessorHost = {
-    get engine() { return engine }, commands, deployment: testDeployment(), settings: () => SettingsSchema.parse({}),
+    get engine() { return engine }, commands, deployment: testDeployment(), settings: () => SettingsSchema.parse({ eval: { mode: 'auto' } }),
     threadContext: threadContext ?? (trigger => sources.threadContext(trigger)),
     effects: { enqueue: () => {}, handle: () => {} }, paused: () => false, deliver: async () => {}, candidateCard: async candidate => ({ eval_id: candidate.evalId }),
+    localWorkspaceNames: () => ['roofline-analysis'],
   }
   const assessor = new MasterAssessor(host)
   const policy: Policy = { version: 'v1', paused: false, evalTimeoutMs: 600_000, gate: () => ({ admissible: true, strength, basis: { via: 'followup' } }),
@@ -129,6 +130,22 @@ it('asks the assessment only for decisions its tool accepts, which no longer inc
     AssessmentSchema.safeParse({ decision, rule_assessments: [], direction, title: 't', scope: 's', reason: 'r', ...extra }).success
   expect([result('ignore'), result('unavailable'), result('reopen'), result('stop')]).toEqual([true, true, false, false])
   expect(result('ignore', { ticket_id: 't' })).toBe(false)
+})
+
+it('lists free local workspaces and accepts a chosen workspace only when it is a free local one', async () => {
+  const s = setup('inferred')
+  s.engine.receive(issue(1)); s.engine.evaluateDue()
+  expect(await s.assessor.context('issue-1', signal)).toMatchObject({ local_workspaces: ['roofline-analysis'] })
+  const rules = [{ rule_id: 'copy', matched: true, reason: 'copy' }, { rule_id: 'visual', matched: false, reason: 'no' }]
+  const decision = (extra: Record<string, unknown>) => ({ trigger_id: 'issue-1', decision: 'accept', title: 't', worktree_name: 'fix-copy',
+    scope: 's', reason: 'r', intent_evidence: 'e', rule_assessments: rules,
+    direction: { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'e' }, ...extra })
+  await expect(s.tools.orchestrator_eval_decide!(decision({ workspace: 'missing' }), signal)).rejects.toThrow(/not a free local workspace/)
+  await expect(s.tools.orchestrator_eval_decide!(decision({ workspace: 'roofline-analysis', execution_target: 'github' }), signal))
+    .rejects.toThrow(/local-only accept/)
+  expect(await s.tools.orchestrator_eval_decide!(decision({ workspace: 'roofline-analysis' }), signal)).toMatchObject({ state: 'accept' })
+  const thread = s.repo.threads.get('github:1')!
+  expect(s.repo.decisions.byThread(thread.key).at(-1)).toMatchObject({ kind: 'accept' })
 })
 
 it('loads a window without the assessment instructions: the trigger once, cut messages with their length, and stubs for the rest',

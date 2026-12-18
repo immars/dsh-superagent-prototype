@@ -41,6 +41,8 @@ export interface MainToolsHost {
   readonly settings: Pick<Settings, 'view' | 'block' | 'save' | 'pause' | 'sync'>
   readonly assessor: Pick<MasterAssessor, 'context' | 'read' | 'decide'>
   readonly resources: ResourceHost
+  /** Names of free local-only workspaces, for the Session to choose from by position. */
+  localWorkspaceNames(): string[]
   /** Schedules a pass to carry out work queued by an Engine command (such as an Eval or ticket resume). */
   requestPass(): void
   sendReplies(): Promise<void>
@@ -65,6 +67,7 @@ const RouteItemSchema = z.object({
   ticket_id: z.string().nullish().describe('attach and stop: the ticket.'),
   title: z.string().nullish().describe('accept: a short label of at most 200 characters describing the original request; no added requirements or implementation advice.'),
   worktree_name: z.string().nullish().describe(`accept: ${WorktreeNameSchema.description ?? ''}`),
+  workspace: z.string().nullish().describe('accept: exact name of a free existing local workspace from the card\'s local_workspaces to reuse; omit when none matches so worktree_name names a new local workspace. Omit it with execution_target.'),
   execution_target: z.string().nullish().describe('accept: the id of a configured repository-capable Source instance, such as github-infra, for coding work. It sets the repository the worker executes in; omit it for non-coding work, which runs in a local directory with no repository. Never infer it from where the request came from.'),
   acknowledgement: z.string().nullish().describe(`accept: one brief sentence of at most ${IM_WORDS} words naming the concrete change and intended result in the source language. It is posted as a reply to the original source on acceptance, so do not quote the source; quote an earlier proposal briefly only when the trigger merely confirms it and the sentence does not already state it. No generic I will handle it.`),
   note: z.string().nullish().describe(`accept and attach: ${RoutingNoteSchema.description ?? ''}`),
@@ -79,6 +82,7 @@ const FIELDS: Record<Field, { check: z.ZodType; reads: readonly Kind[]; needs: r
   ticket_id: { check: z.string(), reads: ['attach', 'stop'], needs: ['attach', 'stop'] },
   title: { check: z.string().max(200), reads: ['accept'], needs: ['accept'] },
   worktree_name: { check: WorktreeNameSchema, reads: ['accept'], needs: ['accept'] },
+  workspace: { check: z.string().trim().min(1).max(200), reads: ['accept'], needs: [] },
   execution_target: { check: z.string().min(1), reads: ['accept'], needs: [] },
   acknowledgement: { check: AcknowledgementSchema, reads: ['accept'], needs: ['accept'] },
   note: { check: RoutingNoteSchema, reads: ['accept', 'attach'], needs: [] },
@@ -112,6 +116,13 @@ function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string
   if (earlier && item.kind === 'ignore') return { refused: `Decided in this call with ${earlier}, whose Decision took its batch` }
   switch (item.kind) {
     case 'accept': {
+      if (item.workspace) {
+        if (item.execution_target) return { refused: 'workspace applies only to a local-only accept; omit it when execution_target is set' }
+        const names = host.localWorkspaceNames()
+        if (!names.includes(item.workspace)) {
+          return { refused: `workspace: "${item.workspace}" is not a free local workspace${names.length ? `; choose one of: ${names.slice(0, 20).join(', ')}` : ''}; omit it to create a new one` }
+        }
+      }
       const before = host.store.triggers.disposition(item.trigger_id)?.decisionId
       const checked = item.schedule ? ScheduleInputSchema.safeParse(item.schedule) : undefined
       const schedule = checked?.success ? { period: checked.data.period,
@@ -119,7 +130,7 @@ function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string
         ...checked.data.at ? { at: checked.data.at } : {},
         ...checked.data.time_zone ? { timeZone: checked.data.time_zone } : {} } : undefined
       const decision = host.engine.decide(item.trigger_id, { kind: 'accept', title: item.title!, scope: item.title!, reason: { code: 'explicitRouted' },
-        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note,
+        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note, ...(item.workspace ? { workspace: item.workspace } : {}),
         ...(item.execution_target ? { executionTarget: item.execution_target } : {}), ...schedule ? { schedule } : {} })
       // A Decision that created no ticket is the item's refusal; one that existed before keeps what it was accepted with.
       if (decision.kind !== 'accept' || !decision.ticketId) return { refused: `Ticket was not created: ${reasonText(decision.reason)}` }

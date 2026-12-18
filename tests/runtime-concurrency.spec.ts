@@ -180,8 +180,8 @@ it('gives a reused workspace to one ticket at a time, and starts the waiting lau
   const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
   await h.runTool(one.sessionId, 'orchestrator_report', { state: 'dropped', summary: 'nothing to do' }); await h.runtime.idle()
   expect(h.runtime.store.tickets.get(one.ticket.id)!.ended).toBeDefined()
-  // The next ticket takes the free workspace; its worker works there now.
-  const two = await h.acceptedTicket(feishu('5', '@bot 修二'))
+  // The next ticket's Session chooses the free workspace by name; its worker works there now.
+  const two = await h.acceptedTicket(feishu('5', '@bot 修二'), 'fix-regression')
   expect(two.ticket.execution!.directory).toBe(one.ticket.execution!.directory)
   expect(h.agents.get(two.sessionId)!.status).toBe('running')
   // The previous ticket resumes on its thread, but its launch waits for the workspace.

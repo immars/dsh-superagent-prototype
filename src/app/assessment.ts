@@ -16,7 +16,7 @@ import { AcknowledgementSchema } from './tools/tool.ts'
 import type { Effects } from './effects.ts'
 
 /** Schema for a short lowercase kebab-case English ticket worktree name (1–4 words, at most 32 characters). */
-export const WorktreeNameSchema = z.string().max(32).regex(/^[a-z]+(?:-[a-z0-9]+){0,3}$/, 'Use 1–4 short English words in lowercase kebab-case, at most 32 characters').describe('Meaningful short English name of the work\'s subject, e.g. fix-plan-color; it also names a new local-only workspace. Translate Chinese titles into English; no Chinese, pinyin or generic names. 1–4 lowercase words in kebab-case, at most 32 characters.')
+export const WorktreeNameSchema = z.string().max(32).regex(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+){0,3}$/, 'Use 1–4 short lowercase words or version tokens, separated by hyphens or dots, at most 32 characters').describe('Meaningful short English name of the work\'s subject, e.g. fix-plan-color or qwen2.5; a noun names an object workspace and a verb-object name names one operation on an object. It also names a new local-only workspace. Translate Chinese titles into English; no Chinese, pinyin or generic names. 1–4 lowercase words in kebab-case or dotted form, at most 32 characters.')
 /** Schema for the main Session's proactive candidate assessment decision (`orchestrator_eval_decide`). */
 export const AssessmentSchema = z.object({
   decision: z.enum(['accept', 'ignore', 'unavailable']),
@@ -26,6 +26,7 @@ export const AssessmentSchema = z.object({
   direction: AdmissionDirectionSchema.describe('Required for every decision.'),
   title: z.string().min(1).max(160),
   worktree_name: WorktreeNameSchema.optional(),
+  workspace: z.string().trim().min(1).max(200).optional().describe('For a local-only accept: exact name of the best matching free existing workspace from local_workspaces; omit it when none matches so worktree_name names a new workspace. Omit it with execution_target.'),
   execution_target: z.string().min(1).optional().describe('For coding work: the configured repository-capable Source instance whose repository the Ticket works in. Omit for local-only work.'),
   scope: z.string().max(1500),
   intent_evidence: z.string().trim().min(1).max(700).nullish().describe('For acceptance: the quotes that establish the three facts.'),
@@ -62,6 +63,8 @@ export interface AssessorHost {
   /** Delivers a candidate card to the main Session once per request ID, resolving after the Session receives it. */
   deliver(requestId: string, text: string): Promise<void>
   candidateCard(candidate: Candidate): Promise<Record<string, unknown>>
+  /** Names of free local-only workspaces, for the Session to choose from by position. */
+  localWorkspaceNames(): string[]
 }
 
 /** Schema for bounded context or repository read requests during an active evaluation (`orchestrator_eval_read`). */
@@ -216,7 +219,7 @@ export class MasterAssessor implements Assessor {
         return { trigger_id: item.id, actor: item.actor.id, at: item.at, ...text, ...'chars' in text ? { read: `trigger/${item.id}` } : {} }
       }) } : {},
       // The rules are in the main Session's Policy section, which names the version the candidate's Eval was built from.
-      ...relatedTickets(candidate.tickets), policy_version: candidate.policyVersion,
+      ...relatedTickets(candidate.tickets), local_workspaces: this.host.localWorkspaceNames(), policy_version: candidate.policyVersion,
       thread }
   }
   /**
@@ -274,6 +277,13 @@ export class MasterAssessor implements Assessor {
     const { candidate } = this.evalFor(triggerId)
     signal?.throwIfAborted()
     let outcome: AssessmentOutcome = assessmentOutcome(result, this.host.settings(), candidate.strength)
+    if (outcome.kind === 'accept' && outcome.workspace) {
+      if (outcome.executionTarget) throw new Error('workspace applies only to a local-only accept; omit it when execution_target is set')
+      const names = this.host.localWorkspaceNames()
+      if (!names.includes(outcome.workspace)) {
+        throw new Error(`workspace "${outcome.workspace}" is not a free local workspace${names.length ? `; choose one of: ${names.slice(0, 20).join(', ')}` : ''}; omit workspace to create a new one`)
+      }
+    }
     if (outcome.kind === 'accept' && outcome.acknowledgement) outcome = { ...outcome, acknowledgement: checkedImText(outcome.acknowledgement) }
     const decision = this.host.engine.decide(triggerId, { ...outcome, evalId: candidate.evalId })
     return { state: decision.kind, ...(decision.ticketId ? { ticket_id: decision.ticketId } : {}), reason: reasonText(decision.reason) }
