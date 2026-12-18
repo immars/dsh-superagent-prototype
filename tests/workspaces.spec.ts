@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ExecutionTarget, Ticket } from '../src/core/index.ts'
-import { chooseWorkspace, relevantWorkspace, reusableWorkspace, workspaces } from '../src/executor/workspaces.ts'
+import { chooseWorkspace, localWorkspaceNames, reusableWorkspace, workspaces } from '../src/executor/workspaces.ts'
 
 const ROOT = '/state/work'
 const GITHUB: ExecutionTarget = { source: 'github', repository: 'acme/widgets' }
@@ -40,96 +40,33 @@ describe('the workspace pool', () => {
   it('reuses a free directory of the same target and only then makes a new name', () => {
     const ended = ticket('a', `${ROOT}/fix-bug`, at(1), { target: GITHUB })
     expect(chooseWorkspace(ROOT, 'github\nacme/widgets', [ended], 'plan-color')).toBe(`${ROOT}/fix-bug`)
-    // A local-only ticket does not reuse a repository workspace.
+    // A local-only ticket does not reuse a repository workspace by itself.
     expect(chooseWorkspace(ROOT, '', [ended], 'report')).toBe(`${ROOT}/report`)
   })
-})
-
-describe('local workspace positioning', () => {
-  it('reuses a noun workspace for any operation on the same object, and only for that object', () => {
-    const tickets = [ticket('qwen', `${ROOT}/qwen2.5`, at(1), { title: 'Qwen2.5 推理速度研究', name: 'qwen2-5-study-0123456789ab' })]
-    // The directory's name is a noun: any new work on Qwen2.5 may reuse it, whatever the operation.
-    expect(chooseWorkspace(ROOT, '', tickets, 'qwen2.5-analysis', { title: '分析 Qwen2.5 推理速度' })).toBe(`${ROOT}/qwen2.5`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'qwen25-visualization', { title: '画出 Qwen2.5 延迟' })).toBe(`${ROOT}/qwen2.5`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'qwen-speed', { title: 'Qwen2.5 加速' })).toBe(`${ROOT}/qwen2.5`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'qwen-speed', { title: 'qwen 推理加速' })).toBe(`${ROOT}/qwen2.5`)
-    // Another model or another version is another object, so a new workspace is created.
-    expect(chooseWorkspace(ROOT, '', tickets, 'qwen-analysis', { title: '分析 Qwen3 推理速度' })).toBe(`${ROOT}/qwen-analysis`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'qwen-analysis', { title: '分析 qwen2 推理速度' })).toBe(`${ROOT}/qwen-analysis`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'other-analysis', { title: '分析另一个模型推理速度' })).toBe(`${ROOT}/other-analysis`)
+  it('lists only free local-only workspace names for the Session to choose from', () => {
+    const tickets = [ticket('a', `${ROOT}/qwen2.5`, at(1)),
+      ticket('b', `${ROOT}/roofline-analysis`, at(2)),
+      ticket('c', `${ROOT}/busy-work`, at(3), { ended: false }),
+      ticket('d', `${ROOT}/repo-work`, at(4), { target: GITHUB })]
+    expect(localWorkspaceNames(ROOT, tickets)).toEqual(['qwen2.5', 'roofline-analysis'])
   })
-  it('reuses a verb-object workspace only for the same object and the same kind of operation', () => {
-    const tickets = [ticket('roof', `${ROOT}/roofline-analysis`, at(1),
-      { title: '分析 J6P prefill/decode 的 DDR 带宽与算力利用率', name: 'roofline-analysis-0123456789ab' })]
-    expect(chooseWorkspace(ROOT, '', tickets, 'roofline-analysis', { title: '分析 J6P roofline 带宽' })).toBe(`${ROOT}/roofline-analysis`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'roofline-survey', { title: '调研 roofline 带宽' })).toBe(`${ROOT}/roofline-analysis`)
-    // Same object, different operation: a new workspace.
-    expect(chooseWorkspace(ROOT, '', tickets, 'roofline-visualization', { title: '画出 roofline 带宽' })).toBe(`${ROOT}/roofline-visualization`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'roofline-report', { title: '汇总 roofline 带宽' })).toBe(`${ROOT}/roofline-report`)
-    // Same operation, different object: a new workspace.
-    expect(chooseWorkspace(ROOT, '', tickets, 'bandwidth-analysis', { title: '分析 DDR 带宽' })).toBe(`${ROOT}/bandwidth-analysis`)
-  })
-  it('uses the title or request to determine the operation when the short name has no operation word', () => {
-    const tickets = [ticket('roof', `${ROOT}/roofline-analysis`, at(1), { name: 'roofline-analysis-0123456789ab' })]
-    expect(chooseWorkspace(ROOT, '', tickets, 'roofline-bandwidth', { title: '分析 roofline 带宽' })).toBe(`${ROOT}/roofline-analysis`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'roofline-bandwidth', { title: '可视化 roofline 带宽' })).toBe(`${ROOT}/roofline-bandwidth`)
-  })
-  it('positions a workspace by its directory name, not by earlier tickets or files left there', () => {
-    const tickets = [
-      ticket('loss', `${ROOT}/quant-loss-study-738f66c25457`, at(1),
-        { title: '研究 NVFP4 转 MXINT8 的信息损失', name: 'quant-loss-study-0123456789ab' }),
-      ticket('disk', `${ROOT}/quant-loss-study-738f66c25457`, at(2),
-        { title: '排查本机 SSD 空间占用', name: 'disk-space-audit-0123456789ab' }),
-      ticket('scratch', `${ROOT}/scratch-notes`, at(3),
-        { title: 'NVFP4 量化损失研究', name: 'analysis-one-0123456789ab' }),
-    ]
-    // The old tickets mention disks and quantization loss, but neither directory name positions it for this work.
-    expect(chooseWorkspace(ROOT, '', tickets, 'disk-audit-2', { title: '再来一轮本机 SSD 占用分析与优化' })).toBe(`${ROOT}/disk-audit-2`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'quant-loss-visualization', { title: '把量化损失画成图' }))
-      .toBe(`${ROOT}/quant-loss-visualization`)
-    // The legacy directory carried the ticket id; its base name still positions it as the study of quant loss.
-    expect(chooseWorkspace(ROOT, '', tickets, 'quant-loss-study', { title: '研究量化损失' })).toBe(`${ROOT}/quant-loss-study-738f66c25457`)
-  })
-  it('does not reuse a busy workspace or a workspace positioned for another operation', () => {
-    const tickets = [ticket('loss', `${ROOT}/quant-loss-study`, at(1),
-      { title: '量化损失研究', name: 'quant-loss-study-0123456789ab', ended: false })]
-    expect(chooseWorkspace(ROOT, '', tickets, 'quant-loss-study', { title: '继续研究量化损失' })).toBe(`${ROOT}/quant-loss-study-2`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'quant-loss-visualization', { title: '把量化损失画成图' }))
-      .toBe(`${ROOT}/quant-loss-visualization`)
-  })
-  it('prefers an exact name and then the least recently used matching free workspace', () => {
-    const tickets = [
-      ticket('noun', `${ROOT}/qwen2.5`, at(1), { name: 'qwen2-5-notes-0123456789ab' }),
-      ticket('analysis', `${ROOT}/qwen2.5-analysis`, at(2), { name: 'qwen2-5-analysis-0123456789ab' }),
-      ticket('first', `${ROOT}/roofline-analysis`, at(3), { name: 'roofline-analysis-0123456789ab' }),
-      ticket('second', `${ROOT}/roofline-analysis-2`, at(4), { name: 'roofline-analysis-0123456789ac' }),
-    ]
-    // The exact name wins over the noun workspace that would also accept any Qwen2.5 work.
-    expect(chooseWorkspace(ROOT, '', tickets, 'qwen2.5-analysis', { title: '分析 Qwen2.5' })).toBe(`${ROOT}/qwen2.5-analysis`)
-    // Two matching directories: the least recently used one is taken first.
-    expect(chooseWorkspace(ROOT, '', tickets, 'roofline-analysis', { title: '分析 roofline' })).toBe(`${ROOT}/roofline-analysis`)
-  })
-  it('matches an exact short name even when all its words are common, and treats another operation as new work', () => {
-    const tickets = [ticket('a', `${ROOT}/fix-regression`, at(1), { title: 'Fix tr-1', name: 'fix-regression-0123456789ab' }),
-      ticket('b', `${ROOT}/fix-regression-2`, at(2), { title: 'Fix tr-2', name: 'fix-regression-0123456789ac' })]
-    expect(chooseWorkspace(ROOT, '', tickets, 'fix-regression', { title: 'Fix tr-3' })).toBe(`${ROOT}/fix-regression`)
-    // `fix-regression` is a verb-object name: analyzing the regression is a different operation.
-    expect(chooseWorkspace(ROOT, '', tickets, 'regression-analysis', { title: '分析回归' })).toBe(`${ROOT}/regression-analysis`)
-  })
-  it('matches a multi-word object only when all its terms are present, and ignores trailing counters', () => {
-    const tickets = [
-      ticket('moe', `${ROOT}/moe-router-robust`, at(1), { title: 'MoE TopK router 鲁棒性', name: 'moe-router-robust-0123456789ab' }),
-      ticket('yield', `${ROOT}/yinchuan-pv-yield`, at(2), { title: '银川光伏发电量', name: 'yinchuan-pv-yield-0123456789ab' }),
-    ]
-    expect(chooseWorkspace(ROOT, '', tickets, 'moe-router-robust', { title: 'MoE router 鲁棒性改进' })).toBe(`${ROOT}/moe-router-robust`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'moe-expert-shapes', { title: 'MoE experts 结构' })).toBe(`${ROOT}/moe-expert-shapes`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'yinchuan-pv-yield-report', { title: '银川光伏发电量报告' })).toBe(`${ROOT}/yinchuan-pv-yield`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'yinchuan-pv-report', { title: '银川光伏报告' })).toBe(`${ROOT}/yinchuan-pv-report`)
-  })
-  it('exposes the same choice through relevantWorkspace', () => {
-    const tickets = [ticket('roof', `${ROOT}/roofline-analysis`, at(1), { name: 'roofline-analysis-0123456789ab' })]
-    expect(relevantWorkspace(ROOT, tickets, { name: 'roofline-analysis', title: '分析 roofline' })?.directory)
-      .toBe(`${ROOT}/roofline-analysis`)
-    expect(relevantWorkspace(ROOT, tickets, { name: 'roofline-visualization', title: '画出 roofline' })).toBeUndefined()
+  it('reuses the free local workspace named by the Session, or creates a new one named after the ticket', () => {
+    const tickets = [ticket('a', `${ROOT}/qwen2.5`, at(1)),
+      ticket('b', `${ROOT}/roofline-analysis`, at(2)),
+      ticket('c', `${ROOT}/busy-work`, at(3), { ended: false }),
+      ticket('d', `${ROOT}/repo-work`, at(4), { target: GITHUB })]
+    // The Session judged that roofline-analysis is the position for the new work.
+    expect(chooseWorkspace(ROOT, '', tickets, 'roofline-visualization', 'roofline-analysis')).toBe(`${ROOT}/roofline-analysis`)
+    expect(chooseWorkspace(ROOT, '', tickets, 'new-qwen-study', 'qwen2.5')).toBe(`${ROOT}/qwen2.5`)
+    // An unknown, busy, or repository workspace is not reused; a new directory carries the short work name.
+    expect(chooseWorkspace(ROOT, '', tickets, 'new-work', 'missing')).toBe(`${ROOT}/new-work`)
+    expect(chooseWorkspace(ROOT, '', tickets, 'busy-work', 'busy-work')).toBe(`${ROOT}/busy-work-2`)
+    expect(chooseWorkspace(ROOT, '', tickets, 'repo-work', 'repo-work')).toBe(`${ROOT}/repo-work-2`)
+    // Without a chosen workspace, a new directory is created even when a similar name exists.
+    expect(chooseWorkspace(ROOT, '', tickets, 'roofline-analysis')).toBe(`${ROOT}/roofline-analysis-2`)
+    // A repository ticket still chooses by target, ignoring a local workspace name.
+    expect(chooseWorkspace(ROOT, 'github\nacme/widgets', tickets, 'plan-color', 'qwen2.5')).toBe(`${ROOT}/repo-work`)
+    // A new workspace may use a dotted model-version name.
+    expect(chooseWorkspace(ROOT, '', [], 'qwen2.5')).toBe(`${ROOT}/qwen2.5`)
   })
 })

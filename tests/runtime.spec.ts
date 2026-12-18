@@ -1939,3 +1939,55 @@ it('keeps the Policy the main Session judges by in its prompt, after admission a
   expect(policy()).toContain('No rule is enabled: a proactive candidate can only be ignored.')
   expect(policy()).toContain('The accept mode and the rules decide proactive candidates only')
 })
+
+it('lets the main Session choose a free local workspace by name from the candidate list and refuses unknown or inapplicable choices', async () => {
+  const firstTrigger = feishu('70', '@bot 分析 roofline')
+  await receive(firstTrigger)
+  expect(relays(runtime.masterId).find(item => item.trigger_id === firstTrigger.id)).toMatchObject({ local_workspaces: [] })
+  const first = await route({ kind: 'accept', trigger_id: firstTrigger.id, title: '分析 roofline', worktree_name: 'roofline-analysis', acknowledgement: '收到。' })
+  const firstTicket = runtime.store.tickets.get((first.ticket as { ticket_id: string }).ticket_id)!
+  expect(firstTicket.execution!.directory).toBe(join(directory, 'work', 'roofline-analysis'))
+  await runTool(`worker-${firstTicket.id}`, 'orchestrator_report', { state: 'ready', summary: 'done' })
+  expect(runtime.store.tickets.get(firstTicket.id)!.ended).toBeDefined()
+
+  const secondTrigger = feishu('71', '@bot 把 roofline 画成图')
+  await receive(secondTrigger)
+  expect(relays(runtime.masterId).find(item => item.trigger_id === secondTrigger.id)).toMatchObject({ local_workspaces: ['roofline-analysis'] })
+  await expect(route({ kind: 'accept', trigger_id: secondTrigger.id, title: '画图', worktree_name: 'roofline-plot',
+    workspace: 'missing', acknowledgement: '收到。' })).rejects.toThrow(/not a free local workspace/)
+  await expect(route({ kind: 'accept', trigger_id: secondTrigger.id, title: '画图', worktree_name: 'roofline-plot',
+    workspace: 'roofline-analysis', execution_target: 'github', acknowledgement: '收到。' })).rejects.toThrow(/local-only accept/)
+  const second = await route({ kind: 'accept', trigger_id: secondTrigger.id, title: '画图', worktree_name: 'roofline-plot',
+    workspace: 'roofline-analysis', acknowledgement: '收到。' })
+  const secondTicket = runtime.store.tickets.get((second.ticket as { ticket_id: string }).ticket_id)!
+  expect(secondTicket.execution!.directory).toBe(firstTicket.execution!.directory)
+  expect(secondTicket.execution!.name).toMatch(/^roofline-plot-/)
+
+  // A busy workspace is no longer offered or accepted.
+  const thirdTrigger = feishu('72', '@bot 再写报告')
+  await receive(thirdTrigger)
+  expect(relays(runtime.masterId).find(item => item.trigger_id === thirdTrigger.id)).toMatchObject({ local_workspaces: [] })
+  await expect(route({ kind: 'accept', trigger_id: thirdTrigger.id, title: '报告', worktree_name: 'roofline-report',
+    workspace: 'roofline-analysis', acknowledgement: '收到。' })).rejects.toThrow(/not a free local workspace/)
+})
+
+it('lets a proactive assessment pass the workspace it chose into the ticket', async () => {
+  const firstTrigger = feishu('73', '@bot 分析 roofline')
+  await receive(firstTrigger)
+  const first = await route({ kind: 'accept', trigger_id: firstTrigger.id, title: '分析 roofline', worktree_name: 'roofline-analysis', acknowledgement: '收到。' })
+  const firstTicket = runtime.store.tickets.get((first.ticket as { ticket_id: string }).ticket_id)!
+  await runTool(`worker-${firstTicket.id}`, 'orchestrator_report', { state: 'ready', summary: 'done' })
+  const trigger = feishu('74', '把 roofline 带宽画成图', { mentions: [] })
+  await receive(trigger)
+  expect(relays(runtime.masterId).at(-1)).toMatchObject({ kind: 'candidate', local_workspaces: ['roofline-analysis'] })
+  vi.spyOn(Commands.prototype, 'lark').mockResolvedValue({ items: [{ message_id: 'om_74', chat_id: CHAT }] })
+  await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
+  const accepted = await runTool(runtime.masterId, 'orchestrator_eval_decide', { trigger_id: trigger.id, decision: 'accept',
+    title: 'roofline 可视化', worktree_name: 'roofline-plot', workspace: 'roofline-analysis', scope: '把 roofline 带宽画成图', reason: 'asked',
+    intent_evidence: 'quoted', acknowledgement: '收到。',
+    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'requested chart' }, { rule_id: 'visual', matched: false, reason: 'not styling' }],
+    direction: { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'names the chart' } })
+  const ticket = runtime.store.tickets.get((accepted.ticket as { ticket_id: string }).ticket_id)!
+  expect(ticket.execution!.directory).toBe(firstTicket.execution!.directory)
+  expect(ticket.execution!.name).toMatch(/^roofline-plot-/)
+})

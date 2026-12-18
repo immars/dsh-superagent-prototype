@@ -39,7 +39,8 @@ interface Skill { name: string; description: string; content: string }
  * Raised from 59,000 to 60,500 for the orchestrator's periodic-task rules and the `schedule` accept field.
  */
 // Completion watches add a small worker tool field and its guidance (docs/013).
-const BUDGET: Record<Role, number> = { orchestrator: 60_500, worker: 41_500 }
+// LLM workspace selection adds the position guidance, the accept `workspace` field and the local_workspaces list guidance.
+const BUDGET: Record<Role, number> = { orchestrator: 62_500, worker: 41_500 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'
