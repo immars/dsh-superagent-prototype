@@ -3,10 +3,11 @@
  * existing one for a new ticket before a new directory is created.
  *
  * Repository tickets reuse a free workspace of the same execution target. Local-only tickets have no repository to
- * match, so they reuse the free local workspace whose name, earlier Tickets and their Executor Sessions, files or instruction documents
- * best match the incoming work, and create a new directory named after that work when none matches.
+ * match, so their workspace's directory name defines its position: a noun names an object, and any new work on that
+ * object may reuse it; a verb-object name names an operation on an object, and only work on the same object with the
+ * same kind of operation may reuse it. When no free local workspace matches, the ticket creates a new directory named
+ * after the work's short English name.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, join, sep } from 'node:path'
 import type { ExecutionTarget, Ticket } from '../core/index.ts'
 import { WorktreeNameSchema } from '../app/assessment.ts'
@@ -49,62 +50,134 @@ export function reusableWorkspace(root: string, target: string, tickets: readonl
     .sort((a, b) => a.lastUsed.localeCompare(b.lastUsed) || a.directory.localeCompare(b.directory))[0]
 }
 
-/** The file names and short instruction documents read from a workspace to judge what work it holds. */
-export interface WorkspaceFiles {
-  /** Paths relative to the workspace, at most two levels deep, such as `code/quant.py`. */
-  files: string[]
-  /** Text of the workspace's `AGENTS.md`, `README.md` and `NOTES.md`, in that order, when present. */
-  docs: string[]
+/** Words that join a name without changing its object or operation. */
+const STOPWORDS = new Set(['the', 'a', 'an', 'and', 'or', 'of', 'for', 'to', 'in', 'on', 'at', 'by', 'with', 'from', 'as',
+  'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'this', 'that', 'these', 'those', 'into', 'onto', 'over',
+  'under', 'after', 'before', 'when', 'where', 'what', 'which', 'while', 'then', 'than', 'also', 'such', 'same', 'other',
+  'each', 'some', 'any', 'all', 'not', 'but', 'can', 'could', 'should', 'must', 'may', 'might', 'will', 'would', 'do',
+  'does', 'did', 'done', 'make', 'makes', 'made', 'making', 'use', 'uses', 'used', 'using', 'new', 'existing', 'current',
+  'local', 'only', 'more', 'less', 'best', 'better', 'good', 'main', 'about', 'via', 'per'])
+
+/**
+ * Operation words and the kind of operation they express. Words in one family are the same kind of operation in
+ * different forms or close synonyms, such as `analysis`, `study` and `survey`; distinct families such as `analysis`
+ * and `visualization` are different operations.
+ */
+const OPERATIONS: Record<string, string> = {
+  analysis: 'analyze', analyses: 'analyze', analyze: 'analyze', analyzes: 'analyze', analyzed: 'analyze', analyzing: 'analyze',
+  analytic: 'analyze', analytical: 'analyze', study: 'analyze', studies: 'analyze', studied: 'analyze', studying: 'analyze',
+  research: 'analyze', researches: 'analyze', researched: 'analyze', researching: 'analyze',
+  survey: 'analyze', surveys: 'analyze', surveyed: 'analyze', surveying: 'analyze',
+  investigate: 'analyze', investigates: 'analyze', investigated: 'analyze', investigating: 'analyze',
+  investigation: 'analyze', investigations: 'analyze', diagnose: 'analyze', diagnoses: 'analyze', diagnosed: 'analyze',
+  diagnosing: 'analyze', diagnosis: 'analyze', diagnostic: 'analyze', diagnostics: 'analyze', diag: 'analyze',
+  audit: 'analyze', audits: 'analyze', audited: 'analyze', auditing: 'analyze',
+  visualization: 'visualize', visualizations: 'visualize', visualisation: 'visualize', visualize: 'visualize',
+  visualizes: 'visualize', visualized: 'visualize', visualizing: 'visualize', visualise: 'visualize', visualises: 'visualize',
+  visualised: 'visualize', visualising: 'visualize', plot: 'visualize', plots: 'visualize', plotted: 'visualize',
+  plotting: 'visualize', chart: 'visualize', charts: 'visualize', charting: 'visualize', graph: 'visualize',
+  graphs: 'visualize', graphing: 'visualize', render: 'visualize', renders: 'visualize', rendered: 'visualize',
+  rendering: 'visualize', figure: 'visualize', figures: 'visualize', draw: 'visualize', draws: 'visualize',
+  optimization: 'optimize', optimizations: 'optimize', optimisation: 'optimize', optimize: 'optimize', optimizes: 'optimize',
+  optimized: 'optimize', optimizing: 'optimize', optimise: 'optimize', optimises: 'optimize', optimised: 'optimize',
+  optimising: 'optimize', tune: 'optimize', tunes: 'optimize', tuned: 'optimize', tuning: 'optimize', speedup: 'optimize',
+  speedups: 'optimize', accelerate: 'optimize', accelerates: 'optimize', accelerated: 'optimize', accelerating: 'optimize',
+  acceleration: 'optimize',
+  report: 'report', reports: 'report', reported: 'report', reporting: 'report', summary: 'report', summaries: 'report',
+  summarize: 'report', summarizes: 'report', summarized: 'report', summarizing: 'report', summarise: 'report',
+  summarises: 'report', summarised: 'report', summarising: 'report', digest: 'report', digests: 'report',
+  briefing: 'report', briefings: 'report', stats: 'report', statistics: 'report',
+  review: 'review', reviews: 'review', reviewed: 'review', reviewing: 'review', inspect: 'review', inspects: 'review',
+  inspected: 'review', inspecting: 'review', inspection: 'review', inspections: 'review', check: 'review', checks: 'review',
+  checked: 'review', checking: 'review',
+  compare: 'compare', compares: 'compare', compared: 'compare', comparing: 'compare', comparison: 'compare',
+  comparisons: 'compare', contrast: 'compare', contrasts: 'compare', contrasted: 'compare', contrasting: 'compare',
+  benchmark: 'benchmark', benchmarks: 'benchmark', benchmarked: 'benchmark', benchmarking: 'benchmark',
+  evaluate: 'benchmark', evaluates: 'benchmark', evaluated: 'benchmark', evaluating: 'benchmark', evaluation: 'benchmark',
+  evaluations: 'benchmark', assess: 'benchmark', assesses: 'benchmark', assessed: 'benchmark', assessing: 'benchmark',
+  assessment: 'benchmark', assessments: 'benchmark', measure: 'benchmark', measures: 'benchmark', measured: 'benchmark',
+  measuring: 'benchmark', measurement: 'benchmark', measurements: 'benchmark', profile: 'benchmark', profiles: 'benchmark',
+  profiled: 'benchmark', profiling: 'benchmark', perf: 'benchmark', performance: 'benchmark',
+  implement: 'implement', implements: 'implement', implemented: 'implement', implementing: 'implement',
+  implementation: 'implement', implementations: 'implement', develop: 'implement', develops: 'implement',
+  developed: 'implement', developing: 'implement', development: 'implement', build: 'implement', builds: 'implement',
+  built: 'implement', building: 'implement', code: 'implement', codes: 'implement', coded: 'implement', coding: 'implement',
+  create: 'implement', creates: 'implement', created: 'implement', creating: 'implement', creation: 'implement',
+  construct: 'implement', constructs: 'implement', constructed: 'implement', constructing: 'implement',
+  construction: 'implement',
+  fix: 'fix', fixes: 'fix', fixed: 'fix', fixing: 'fix', bugfix: 'fix', bugfixes: 'fix', repair: 'fix', repairs: 'fix',
+  repaired: 'fix', repairing: 'fix', resolve: 'fix', resolves: 'fix', resolved: 'fix', resolving: 'fix',
+  test: 'test', tests: 'test', tested: 'test', testing: 'test', verify: 'test', verifies: 'test', verified: 'test',
+  verifying: 'test', verification: 'test', validate: 'test', validates: 'test', validated: 'test', validating: 'test',
+  validation: 'test',
+  design: 'design', designs: 'design', designed: 'design', designing: 'design', architecture: 'design', arch: 'design',
+  plan: 'design', plans: 'design', planned: 'design', planning: 'design', proposal: 'design', proposals: 'design',
+  scheme: 'design', schemes: 'design',
+  doc: 'document', docs: 'document', document: 'document', documents: 'document', documented: 'document',
+  documenting: 'document', documentation: 'document', write: 'document', writes: 'document', wrote: 'document',
+  writing: 'document', draft: 'document', drafts: 'document', drafting: 'document',
+  install: 'install', installs: 'install', installed: 'install', installing: 'install', installation: 'install',
+  setup: 'install', configure: 'install', configures: 'install', configured: 'install', configuring: 'install',
+  configuration: 'install', config: 'install', deploy: 'install', deploys: 'install', deployed: 'install',
+  deploying: 'install', deployment: 'install', migrate: 'install', migrates: 'install', migrated: 'install',
+  migrating: 'install', migration: 'install', migrations: 'install', upgrade: 'install', upgrades: 'install',
+  upgraded: 'install', upgrading: 'install',
+  download: 'download', downloads: 'download', downloaded: 'download', downloading: 'download', fetch: 'download',
+  fetches: 'download', fetched: 'download', fetching: 'download', clone: 'download', clones: 'download', cloned: 'download',
+  cloning: 'download', collect: 'download', collects: 'download', collected: 'download', collecting: 'download',
+  collection: 'download', collections: 'download', scrape: 'download', scrapes: 'download', scraped: 'download',
+  scraping: 'download',
+  search: 'search', searches: 'search', searched: 'search', searching: 'search', find: 'search', finds: 'search',
+  found: 'search', finding: 'search', lookup: 'search', locate: 'search', locates: 'search', located: 'search',
+  locating: 'search',
+  generate: 'generate', generates: 'generate', generated: 'generate', generating: 'generate', generation: 'generate',
+  produce: 'generate', produces: 'generate', produced: 'generate', producing: 'generate',
+  refactor: 'refactor', refactors: 'refactor', refactored: 'refactor', refactoring: 'refactor', restructure: 'refactor',
+  restructures: 'refactor', restructured: 'refactor', restructuring: 'refactor', rewrite: 'refactor', rewrites: 'refactor',
+  rewritten: 'refactor', rewriting: 'refactor',
+  cleanup: 'clean', clean: 'clean', cleans: 'clean', cleaned: 'clean', cleaning: 'clean', remove: 'clean', removes: 'clean',
+  removed: 'clean', removing: 'clean', delete: 'clean', deletes: 'clean', deleted: 'clean', deleting: 'clean', prune: 'clean',
+  prunes: 'clean', pruned: 'clean', pruning: 'clean',
+  publish: 'publish', publishes: 'publish', published: 'publish', publishing: 'publish', upload: 'publish',
+  uploads: 'publish', uploaded: 'publish', uploading: 'publish', release: 'publish', releases: 'publish',
+  released: 'publish', releasing: 'publish',
+  translate: 'translate', translates: 'translate', translated: 'translate', translating: 'translate',
+  translation: 'translate', translations: 'translate',
+  reproduce: 'reproduce', reproduces: 'reproduce', reproduced: 'reproduce', reproducing: 'reproduce',
+  reproduction: 'reproduce', repro: 'reproduce', replicate: 'reproduce', replicates: 'reproduce', replicated: 'reproduce',
+  replicating: 'reproduce', replication: 'reproduce',
+  factor: 'factor', factors: 'factor', factored: 'factor', factoring: 'factor', factorize: 'factor', factorizes: 'factor',
+  factorized: 'factor', factorizing: 'factor', factorization: 'factor', factorisation: 'factor', decompose: 'factor',
+  decomposes: 'factor', decomposed: 'factor', decomposing: 'factor', decomposition: 'factor', decompositions: 'factor',
+  update: 'update', updates: 'update', updated: 'update', updating: 'update', change: 'update', changes: 'update',
+  changed: 'update', changing: 'update', modify: 'update', modifies: 'update', modified: 'update', modifying: 'update',
+  revise: 'update', revises: 'update', revised: 'update', revising: 'update',
+  convert: 'convert', converts: 'convert', converted: 'convert', converting: 'convert', conversion: 'convert',
+  conversions: 'convert',
+  monitor: 'monitor', monitors: 'monitor', monitored: 'monitor', monitoring: 'monitor', track: 'monitor',
+  tracks: 'monitor', tracked: 'monitor', tracking: 'monitor',
+  answer: 'answer', answers: 'answer', answered: 'answer', answering: 'answer', respond: 'answer', responds: 'answer',
+  responded: 'answer', responding: 'answer', reply: 'answer', replies: 'answer', replied: 'answer', replying: 'answer',
+  fill: 'answer', fills: 'answer', filled: 'answer', filling: 'answer',
 }
 
-/** Reads a workspace's files, injectable so tests can describe one without a directory. */
-export type WorkspaceFilesReader = (directory: string) => WorkspaceFiles
+/** Chinese operation words, mapped to the same operation families as English ones. */
+const CJK_OPERATIONS: readonly (readonly [string, string])[] = [
+  ['分析', 'analyze'], ['研究', 'analyze'], ['调研', 'analyze'], ['调查', 'analyze'], ['诊断', 'analyze'], ['审计', 'analyze'],
+  ['可视化', 'visualize'], ['画图', 'visualize'], ['绘图', 'visualize'], ['作图', 'visualize'], ['渲染', 'visualize'],
+  ['优化', 'optimize'], ['调优', 'optimize'], ['加速', 'optimize'], ['报告', 'report'], ['汇总', 'report'],
+  ['总结', 'report'], ['统计', 'report'], ['简报', 'report'], ['复核', 'review'], ['审查', 'review'], ['评审', 'review'],
+  ['检查', 'review'], ['对比', 'compare'], ['比较', 'compare'], ['评测', 'benchmark'], ['评估', 'benchmark'],
+  ['测评', 'benchmark'], ['实现', 'implement'], ['开发', 'implement'], ['编写', 'implement'], ['构建', 'implement'],
+  ['创建', 'implement'], ['新建', 'implement'], ['修复', 'fix'], ['修正', 'fix'], ['测试', 'test'], ['验证', 'test'],
+  ['校验', 'test'], ['设计', 'design'], ['规划', 'design'], ['文档', 'document'], ['安装', 'install'], ['配置', 'install'],
+  ['部署', 'install'], ['迁移', 'install'], ['升级', 'install'], ['下载', 'download'], ['抓取', 'download'],
+  ['采集', 'download'], ['克隆', 'download'], ['查找', 'search'], ['检索', 'search'], ['生成', 'generate'],
+  ['重构', 'refactor'], ['重写', 'refactor'], ['清理', 'clean'], ['删除', 'clean'], ['释放', 'clean'], ['发布', 'publish'],
+  ['上传', 'publish'], ['翻译', 'translate'], ['复现', 'reproduce'], ['分解', 'factor'], ['更新', 'update'],
+  ['修改', 'update'], ['改进', 'update'], ['转换', 'convert'], ['监控', 'monitor'], ['监测', 'monitor'], ['填写', 'answer'],
+]
 
-/** Dependency, build, cache and VCS directories that say nothing about the work and may be very large. */
-const IGNORED = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', '.artifacts', 'dist', 'build', 'target', 'coverage', '.next', '.cache', '.DS_Store'])
-/** The instruction documents that describe a workspace's work and conventions. */
-const DOCUMENTS = ['AGENTS.md', 'README.md', 'NOTES.md']
-/** Bounds that keep judging relevance independent of a workspace's size. */
-const MAX_FILES = 200, MAX_DOC_BYTES = 12_000, MAX_DOC_SIZE = 200_000
-
-/** Reads up to two levels of a workspace's files and its short instruction documents, ignoring generated trees. */
-export function readWorkspaceFiles(directory: string): WorkspaceFiles {
-  const files: string[] = [], docs: string[] = []
-  const visit = (current: string, depth: number): void => {
-    if (files.length >= MAX_FILES) return
-    let entries
-    try { entries = readdirSync(current, { withFileTypes: true }) } catch { return }
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (files.length >= MAX_FILES) return
-      if (entry.name.startsWith('.') || IGNORED.has(entry.name)) continue
-      const path = join(current, entry.name)
-      files.push(path.slice(directory.length + 1))
-      if (entry.isDirectory() && depth < 2) visit(path, depth + 1)
-    }
-  }
-  visit(directory, 0)
-  for (const name of DOCUMENTS) {
-    const path = join(directory, name)
-    try {
-      const info = statSync(path)
-      if (!info.isFile() || info.size > MAX_DOC_SIZE) continue
-      const text = readFileSync(path, 'utf8').slice(0, MAX_DOC_BYTES)
-      if (text) docs.push(text)
-    } catch { /* The document is absent or unreadable; the file names and tickets still describe the workspace. */ }
-  }
-  return { files, docs }
-}
-
-/** Words that describe any work, so sharing one says nothing about whether two pieces of work belong together. */
-const COMMON = new Set(['the', 'and', 'for', 'from', 'with', 'this', 'that', 'add', 'adds', 'added', 'fix', 'fixes', 'fixed', 'update',
-  'updates', 'updated', 'change', 'changes', 'changed', 'support', 'supports', 'implement', 'implements', 'implementation', 'use', 'uses',
-  'using', 'make', 'makes', 'create', 'creates', 'build', 'builds', 'run', 'runs', 'new', 'existing', 'current', 'continue', 'work', 'works',
-  'workspace', 'workspaces', 'task', 'tasks', 'ticket', 'tickets', 'project', 'projects', 'file', 'files', 'code', 'coding', 'doc', 'docs',
-  'document', 'documents', 'test', 'tests', 'review', 'reviews', 'issue', 'issues', 'feature', 'features', 'bug', 'bugs', 'data', 'result',
-  'results', 'summary', 'summaries', 'study', 'studies', 'research', 'analysis', 'analyze', 'analyzes', 'plan', 'plans', 'design', 'designs',
-  'local', 'only', 'general', 'misc', 'one', 'two', 'three', 'four', 'five', 'more', 'less', 'best', 'better', 'good', 'main',
-  'into', 'about', 'over', 'under', 'after', 'before', 'when', 'where', 'what', 'which', 'while', 'then',
-  'than', 'also', 'such', 'same', 'other', 'each', 'some', 'any', 'all', 'not', 'but', 'can', 'should', 'must', 'may', 'will', 'would'])
 /** Chinese bigrams that describe any work, so sharing one does not establish a subject. */
 const COMMON_CJK = new Set(['工作', '任务', '工单', '报告', '研究', '分析', '汇总', '总结', '文件', '代码', '项目', '需求', '实现', '修改', '支持',
   '新增', '更新', '继续', '已有', '当前', '相关', '内容', '数据', '结果', '问题', '使用', '进行', '一个', '这个', '这些', '那些', '需要', '可以',
@@ -112,115 +185,180 @@ const COMMON_CJK = new Set(['工作', '任务', '工单', '报告', '研究', '�
   '现在', '已经', '还是', '只是', '就是', '不是', '可能', '应该', '里面', '之间', '之后', '之前', '通过', '关于', '对于', '由于', '根据', '按照',
   '比如', '例如'])
 
+/** Common model-family prefixes whose hyphenated version number belongs to the name, unlike a trailing counter. */
+const MODEL_FAMILIES = new Set(['gpt', 'llama', 'qwen', 'claude', 'gemini', 'mistral', 'gemma', 'phi', 'deepseek', 'glm', 'kimi', 'minimax', 'vit', 'dino'])
+
 /**
- * The subject terms of a text: lower-case Latin words and digit runs, plus every two-character run of Chinese text.
- * Terms that only say what any kind of work is are dropped, so an overlap names a shared subject.
+ * Lower-case alphanumeric tokens of `text`. A version number joins a preceding model name, as in `qwen2.5` or
+ * `gpt-4`, while a trailing `-2` counter after a noun is dropped, so `fix-regression` and `fix-regression-2` share a
+ * name.
  */
-export function subjectTerms(text: string): Set<string> {
-  const terms = new Set<string>()
-  const lower = text.toLowerCase()
-  for (const word of lower.match(/[a-z0-9]+/g) ?? []) if (word.length >= 2 && !COMMON.has(word)) terms.add(word)
-  for (const run of lower.match(/[\u3400-\u9fff]+/g) ?? []) {
-    if (run.length === 2 && !COMMON_CJK.has(run)) terms.add(run)
+function nameTokens(text: string): string[] {
+  const tokens: string[] = []
+  for (const raw of text.toLowerCase().match(/[a-z0-9]+(?:\.[a-z0-9]+)*/g) ?? []) {
+    if (/^\d+(?:\.\d+)*$/.test(raw)) {
+      const previous = tokens[tokens.length - 1]
+      const joins = previous && !STOPWORDS.has(previous) && !OPERATIONS[previous]
+        && (/\d$/.test(previous) || raw.includes('.') || previous.length <= 3 || MODEL_FAMILIES.has(previous))
+      if (joins) tokens[tokens.length - 1] = `${previous}${raw.replace(/\./g, '')}`
+      continue
+    }
+    const token = raw.replace(/\./g, '')
+    if (token && !STOPWORDS.has(token)) tokens.push(token)
+  }
+  return tokens
+}
+
+/** A simple singular form, so `experts` and `expert` name the same object. */
+function stem(token: string): string {
+  if (!/^[a-z]+$/.test(token) || token.length <= 3) return token
+  if (token.endsWith('ies') && token.length > 4) return `${token.slice(0, -3)}y`
+  if (token.endsWith('s') && !/(?:ss|us|is)$/.test(token)) return token.slice(0, -1)
+  return token
+}
+
+/** The subject terms of a text, for Chinese directory names; English terms come from `nameTokens`. */
+function cjkTerms(text: string): string[] {
+  const terms: string[] = []
+  for (const run of text.toLowerCase().match(/[\u3400-\u9fff]+/g) ?? []) {
+    if (run.length === 2 && !COMMON_CJK.has(run)) terms.push(run)
     for (let index = 0; index + 1 < run.length; index++) {
       const pair = run.slice(index, index + 2)
-      if (!COMMON_CJK.has(pair)) terms.add(pair)
+      if (!COMMON_CJK.has(pair)) terms.push(pair)
     }
   }
   return terms
 }
 
-/** What an incoming ticket says about its work, beyond the short name that also names a new workspace. */
-export interface WorkspaceQuery { name: string; title?: string; scope?: string; request?: string }
-
-/** One free local workspace with the subject terms its directory, Tickets, files and documents carry. */
-interface WorkspaceProfile {
-  workspace: Workspace
-  /** Normalized names of the directory and the Tickets that used it, for an exact-subject match. */
-  names: Set<string>
-  directory: Set<string>
-  ticketNames: Set<string>
-  ticketTitles: Set<string>
-  files: Set<string>
-  docs: Set<string>
-}
-
-/** The affinity of a workspace to a query: its match score, why it matched, and whether it matched enough to reuse. */
-interface Affinity {
-  profile: WorkspaceProfile
-  score: number
-  nameMatches: number
-  titleMatches: number
-  contentMatches: number
-  relevant: boolean
-}
-
-const union = (...sets: Set<string>[]): Set<string> => new Set(sets.flatMap(set => [...set]))
-
-/** The short name a ticket recorded for a workspace carries; its title is also its Executor Session title. */
-const ticketName = (ticket: Ticket): string => (ticket.execution?.name ?? '').replace(/[0-9a-f]{12}$/, '').replace(/-$/, '')
-
-/** Describes a free local workspace from its directory name, the tickets that used it, and the files it now holds. */
-function profileOf(workspace: Workspace, tickets: readonly Ticket[], read: WorkspaceFilesReader): WorkspaceProfile {
-  const related = tickets.filter(ticket => ticket.execution?.directory === workspace.directory)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)).slice(0, 8)
-  const files = read(workspace.directory)
-  return { workspace, names: new Set([basename(workspace.directory).toLowerCase(), ...related.map(ticketName).map(name => name.toLowerCase())]),
-    directory: subjectTerms(basename(workspace.directory)),
-    ticketNames: union(...related.map(ticket => subjectTerms(ticketName(ticket)))),
-    ticketTitles: union(...related.map(ticket => subjectTerms(ticket.title))),
-    files: union(...files.files.map(path => subjectTerms(path))),
-    docs: union(...files.docs.map(text => subjectTerms(text))) }
+/** A workspace name parsed into its position: its object terms, and its operation terms when it is verb-object. */
+interface WorkspacePosition {
+  /** Normalized full name, so an identical name matches even when all its words are common. */
+  key: string
+  objects: Set<string>
+  operations: Set<string>
 }
 
 /**
- * Scores one workspace against the incoming ticket. The name is the assessment's short English description of the
- * work, so a match with the directory or an earlier Ticket name is strong; a title, file or document match is weaker.
- * A workspace is relevant when the name shares at least two subject terms with its name or Tickets, when the ticket title
- * shares at least two with its Tickets' titles, when a name term is backed by two file terms, or when two file terms match.
- * A lone generic term is not enough.
+ * The directory name minus a legacy `<name>-<ticket id>` suffix. Workspace directories currently carry the short name
+ * alone; older directories carry the ticket id the first version appended.
  */
-function affinity(profile: WorkspaceProfile, query: WorkspaceQuery): Affinity {
-  const name = subjectTerms(query.name), title = subjectTerms(query.title ?? '')
-  const scope = subjectTerms(query.scope ?? ''), request = subjectTerms((query.request ?? '').slice(0, 4000))
-  const weights = new Map<string, number>()
-  const add = (terms: Set<string>, weight: number): void => { for (const term of terms) weights.set(term, Math.max(weights.get(term) ?? 0, weight)) }
-  add(profile.directory, 5); add(profile.ticketNames, 4); add(profile.ticketTitles, 3); add(profile.files, 2); add(profile.docs, 1.5)
-  const nameMatches = [...name].filter(term => profile.directory.has(term) || profile.ticketNames.has(term)).length
-  const titleMatches = [...title].filter(term => profile.directory.has(term) || profile.ticketNames.has(term) || profile.ticketTitles.has(term)).length
-  const contentMatches = [...name, ...title].filter(term => profile.files.has(term) || profile.docs.has(term)).length
-  let score = 0
-  const scoreTerms = (terms: Set<string>, weight: number): void => {
-    for (const term of terms) score += weight * (weights.get(term) ?? 0)
-  }
-  scoreTerms(name, 5); scoreTerms(title, 2); scoreTerms(scope, 1); scoreTerms(request, 0.5)
-  // The assessment gives the same short name to the same subject, so an identical directory or Ticket name is decisive
-  // also when every word of it is too common to count as a subject term on its own, such as `fix`.
-  const base = query.name.toLowerCase()
-  const sameName = [...profile.names].some(name => name === base || name.startsWith(`${base}-`) && /^\d+$/.test(name.slice(base.length + 1)))
-  if (sameName) score += 100
-  const relevant = sameName || nameMatches >= 2 || titleMatches >= 2
-    || (nameMatches >= 1 && contentMatches >= 2) || contentMatches >= 2
-  return { profile, score, nameMatches, titleMatches, contentMatches, relevant }
+function workspaceLabel(directory: string): string {
+  return basename(directory).toLowerCase().replace(/-[0-9a-f]{12}$/, '')
 }
 
-/** The free local-only workspace most relevant to `query`, or `undefined` when none shares its subject. */
-export function relevantWorkspace(root: string, tickets: readonly Ticket[], query: WorkspaceQuery,
-  read: WorkspaceFilesReader = readWorkspaceFiles): Workspace | undefined {
+/** Parses a workspace directory name into its object and, for a verb-object name, its operation. */
+function positionOf(directory: string): WorkspacePosition {
+  const label = workspaceLabel(directory)
+  const tokens = nameTokens(label)
+  const operations = new Set<string>()
+  for (const token of tokens) {
+    const operation = OPERATIONS[token]
+    if (operation) operations.add(operation)
+  }
+  const nonOperation = tokens.filter(token => !OPERATIONS[token])
+  // A name with an operation word and another word is verb-object; an operation word alone is the object itself.
+  const verbObject = operations.size > 0 && nonOperation.length > 0
+  const objects = new Set((verbObject ? nonOperation : tokens).map(stem))
+  for (const term of cjkTerms(label)) objects.add(term)
+  return { key: tokens.join('-'), objects, operations: verbObject ? operations : new Set() }
+}
+
+/** What an incoming ticket says about its work, beyond the short name that also names a new workspace. */
+export interface WorkspaceQuery { name: string; title?: string; scope?: string; request?: string }
+
+/** An incoming ticket parsed into the object and the kind of operation it concerns. */
+interface QueryPosition {
+  key: string
+  objects: Set<string>
+  operations: Set<string>
+}
+
+/** Parses an incoming ticket's short name and context into the object and operation it concerns. */
+function queryPosition(query: WorkspaceQuery): QueryPosition {
+  const name = nameTokens(query.name.toLowerCase().replace(/-[0-9a-f]{12}$/, ''))
+  const fields = [query.title ?? '', query.scope ?? '', (query.request ?? '').slice(0, 4000)]
+  const operations = new Set<string>()
+  for (const token of name) {
+    const operation = OPERATIONS[token]
+    if (operation) operations.add(operation)
+  }
+  // The short name describes the work itself; other fields only determine the operation when the name does not.
+  if (operations.size === 0) {
+    for (const field of fields) {
+      for (const token of nameTokens(field)) {
+        const operation = OPERATIONS[token]
+        if (operation) operations.add(operation)
+      }
+      for (const [word, operation] of CJK_OPERATIONS) if (field.includes(word)) operations.add(operation)
+    }
+  }
+  const objects = new Set<string>()
+  const add = (text: string): void => {
+    for (const token of nameTokens(text)) if (!OPERATIONS[token]) objects.add(stem(token))
+    for (const term of cjkTerms(text)) objects.add(term)
+  }
+  add(query.name)
+  for (const field of fields) add(field)
+  return { key: name.join('-'), objects, operations }
+}
+
+/**
+ * Whether one workspace object term names the same object as something in the query. An exact term matches; a versioned
+ * model name such as `qwen2.5` (`qwen25`) also matches a bare family name such as `qwen`, unless the query names another
+ * version of that family.
+ */
+function objectTermMatches(term: string, query: QueryPosition): boolean {
+  if (query.objects.has(term)) return true
+  const model = /^([a-z]+)(\d+)$/.exec(term)
+  if (!model || !query.objects.has(model[1]!)) return false
+  for (const other of query.objects) {
+    const versioned = /^([a-z]+)(\d+)$/.exec(other)
+    if (versioned && versioned[1] === model[1] && versioned[2] !== model[2]) return false
+  }
+  return true
+}
+
+/**
+ * Whether the workspace and the query concern the same object. Every object term of the workspace's name must appear
+ * in the query, so a query may be more specific about the same object but two objects sharing only a word do not match.
+ */
+function sameObject(workspace: WorkspacePosition, query: QueryPosition): boolean {
+  if (workspace.objects.size === 0 || query.objects.size === 0) return false
+  for (const term of workspace.objects) if (!objectTermMatches(term, query)) return false
+  return true
+}
+
+/** Scores a free local workspace against the query, or returns `undefined` when its position does not match. */
+function matchScore(workspace: WorkspacePosition, query: QueryPosition): number | undefined {
+  const sameName = workspace.key !== '' && workspace.key === query.key
+  const objectMatch = sameObject(workspace, query)
+  // A noun workspace accepts any operation on its object; a verb-object workspace needs the same kind of operation.
+  const operationMatch = workspace.operations.size === 0
+    || [...workspace.operations].some(operation => query.operations.has(operation))
+  if (!sameName && !(objectMatch && operationMatch)) return undefined
+  return (sameName ? 100 : 0) + (objectMatch ? workspace.objects.size : 0)
+    + (workspace.operations.size > 0 && operationMatch ? 10 : 0)
+}
+
+/** The free local-only workspace whose name positions it for `query`, or `undefined` when none matches. */
+export function relevantWorkspace(root: string, tickets: readonly Ticket[], query: WorkspaceQuery): Workspace | undefined {
+  const incoming = queryPosition(query)
   return workspaces(root, tickets).filter(workspace => !workspace.busy && workspace.target === '')
-    .map(workspace => affinity(profileOf(workspace, tickets, read), query)).filter(candidate => candidate.relevant)
-    .sort((a, b) => b.score - a.score || a.profile.workspace.lastUsed.localeCompare(b.profile.workspace.lastUsed)
-      || a.profile.workspace.directory.localeCompare(b.profile.workspace.directory))[0]?.profile.workspace
+    .map(workspace => ({ workspace, score: matchScore(positionOf(workspace.directory), incoming) }))
+    .filter((candidate): candidate is { workspace: Workspace; score: number } => candidate.score !== undefined)
+    .sort((a, b) => b.score - a.score || a.workspace.lastUsed.localeCompare(b.workspace.lastUsed)
+      || a.workspace.directory.localeCompare(b.workspace.directory))[0]?.workspace
 }
 
 /**
  * The directory a new ticket works in. A repository ticket takes a free workspace prepared for its target; a local-only
- * ticket takes the free local workspace most relevant to what it will do. A new directory is named after the ticket's
- * short English name, which describes the work, with a counter when that name is already a ticket directory.
+ * ticket takes the free local workspace whose name positions it for the same object and operation. A new directory is
+ * named after the ticket's short English name, which describes the work, with a counter when that name is already a
+ * ticket directory.
  */
 export function chooseWorkspace(root: string, target: string, tickets: readonly Ticket[], name: string,
-  query: Omit<WorkspaceQuery, 'name'> = {}, read: WorkspaceFilesReader = readWorkspaceFiles): string {
-  const reusable = target === '' ? relevantWorkspace(root, tickets, { name, ...query }, read) : reusableWorkspace(root, target, tickets)
+  query: Omit<WorkspaceQuery, 'name'> = {}): string {
+  const reusable = target === '' ? relevantWorkspace(root, tickets, { name, ...query }) : reusableWorkspace(root, target, tickets)
   if (reusable) return reusable.directory
   const base = WorktreeNameSchema.parse(name)
   const taken = new Set(tickets.flatMap(ticket => ticket.execution?.directory ? [basename(ticket.execution.directory)] : []))
