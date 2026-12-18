@@ -56,7 +56,7 @@ describe('local workspace positioning', () => {
     // Another model or another version is another object, so a new workspace is created.
     expect(chooseWorkspace(ROOT, '', tickets, 'qwen-analysis', { title: '分析 Qwen3 推理速度' })).toBe(`${ROOT}/qwen-analysis`)
     expect(chooseWorkspace(ROOT, '', tickets, 'qwen-analysis', { title: '分析 qwen2 推理速度' })).toBe(`${ROOT}/qwen-analysis`)
-    expect(chooseWorkspace(ROOT, '', tickets, 'llama-analysis', { title: '分析 Llama 推理速度' })).toBe(`${ROOT}/llama-analysis`)
+    expect(chooseWorkspace(ROOT, '', tickets, 'other-analysis', { title: '分析另一个模型推理速度' })).toBe(`${ROOT}/other-analysis`)
   })
   it('reuses a verb-object workspace only for the same object and the same kind of operation', () => {
     const tickets = [ticket('roof', `${ROOT}/roofline-analysis`, at(1),

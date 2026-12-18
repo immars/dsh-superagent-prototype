@@ -185,13 +185,10 @@ const COMMON_CJK = new Set(['工作', '任务', '工单', '报告', '研究', '�
   '现在', '已经', '还是', '只是', '就是', '不是', '可能', '应该', '里面', '之间', '之后', '之前', '通过', '关于', '对于', '由于', '根据', '按照',
   '比如', '例如'])
 
-/** Common model-family prefixes whose hyphenated version number belongs to the name, unlike a trailing counter. */
-const MODEL_FAMILIES = new Set(['gpt', 'llama', 'qwen', 'claude', 'gemini', 'mistral', 'gemma', 'phi', 'deepseek', 'glm', 'kimi', 'minimax', 'vit', 'dino'])
-
 /**
- * Lower-case alphanumeric tokens of `text`. A version number joins a preceding model name, as in `qwen2.5` or
- * `gpt-4`, while a trailing `-2` counter after a noun is dropped, so `fix-regression` and `fix-regression-2` share a
- * name.
+ * Lower-case alphanumeric tokens of `text`. A dotted version belongs to its name (`qwen2.5` becomes `qwen25`), and a
+ * numeric suffix joins a token that already carries a version (`qwen2-5` becomes `qwen25`). A plain trailing `-2`
+ * counter is dropped, so `fix-regression` and `fix-regression-2` share a name. No model vendor names are special-cased.
  */
 function nameTokens(text: string): string[] {
   const tokens: string[] = []
@@ -199,7 +196,7 @@ function nameTokens(text: string): string[] {
     if (/^\d+(?:\.\d+)*$/.test(raw)) {
       const previous = tokens[tokens.length - 1]
       const joins = previous && !STOPWORDS.has(previous) && !OPERATIONS[previous]
-        && (/\d$/.test(previous) || raw.includes('.') || previous.length <= 3 || MODEL_FAMILIES.has(previous))
+        && (/\d$/.test(previous) || raw.includes('.'))
       if (joins) tokens[tokens.length - 1] = `${previous}${raw.replace(/\./g, '')}`
       continue
     }
